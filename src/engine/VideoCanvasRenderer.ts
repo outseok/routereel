@@ -1301,17 +1301,30 @@ export function renderTimelineFrame(
   let currentDistanceKm = 0;
   let completedCount = 0;
 
+  const plannedTotalDist =
+    plannedSegments.length > 0
+      ? plannedSegments[plannedSegments.length - 1].cumulativeDistanceBefore +
+        plannedSegments[plannedSegments.length - 1].segment.distanceKm
+      : 0;
+  const distScaleToFull =
+    plan.wasCondensed && plannedTotalDist > 0
+      ? summary.totalDistanceKm / plannedTotalDist
+      : 1;
+
   if (timeSec >= plan.journeyStart && timeSec < plan.journeyEnd) {
     for (const ps of plannedSegments) {
       if (timeSec >= ps.startTime && timeSec <= ps.endTime) {
         activeSeg = ps;
         const localT = clamp01((timeSec - ps.startTime) / Math.max(0.01, ps.duration));
-        // Line draws between localT 0.14 and 0.84
-        activeDrawProgress = easeInOutCubic(clamp01((localT - 0.14) / 0.7));
-        if (localT > 0.82) {
-          arrivalPulse = clamp01((localT - 0.82) / 0.18);
+        // For rapid legs (< 0.8s), start drawing immediately so the moving badge shines
+        const drawStart = ps.duration < 0.8 ? 0.06 : 0.13;
+        const drawSpan = ps.duration < 0.8 ? 0.82 : 0.72;
+        activeDrawProgress = easeInOutCubic(clamp01((localT - drawStart) / drawSpan));
+        if (localT > drawStart + drawSpan - 0.02) {
+          arrivalPulse = clamp01((localT - (drawStart + drawSpan - 0.02)) / Math.max(0.05, 1 - (drawStart + drawSpan - 0.02)));
         }
-        currentDistanceKm = ps.cumulativeDistanceBefore + ps.segment.distanceKm * activeDrawProgress;
+        currentDistanceKm =
+          (ps.cumulativeDistanceBefore + ps.segment.distanceKm * activeDrawProgress) * distScaleToFull;
         completedCount = ps.index + (activeDrawProgress >= 0.98 ? 1 : 0);
         break;
       }

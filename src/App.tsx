@@ -9,6 +9,7 @@ import {
   FileJson,
   Film,
   FolderOpen,
+  Gauge,
   Globe,
   KeyRound,
   Layers,
@@ -22,6 +23,7 @@ import {
   Smartphone,
   Sparkles,
   Sun,
+  Timer,
   Upload,
   X,
 } from 'lucide-react';
@@ -67,7 +69,10 @@ const DEFAULT_SETTINGS: VideoSettings = {
   maptilerApiKey:
     typeof window !== 'undefined' ? window.localStorage.getItem(MAPTILER_KEY_STORAGE) || '' : '',
   routeColorMode: 'transport',
-  speed: 'normal',
+  timingMode: 'duration',
+  targetDurationSec: 30,
+  speedMultiplier: 1,
+  autoCondense: true,
   quality: isMobileDevice() ? '720p' : '1080p',
   fps: 30,
   titleOverride: '',
@@ -77,8 +82,11 @@ const DEFAULT_SETTINGS: VideoSettings = {
   showHud: true,
   showSummary: true,
   minDistanceKm: 0,
-  summaryHoldSeconds: 5.5,
+  summaryHoldSeconds: 5.0,
 };
+
+const DURATION_PRESETS = [15, 30, 45, 60] as const;
+const SPEED_PRESETS = [0.5, 1, 2, 4, 8] as const;
 
 type MobileTab = 'upload' | 'style' | 'timeline';
 
@@ -325,6 +333,19 @@ export function App() {
       }
       setIsPlaying(true);
     }
+  };
+
+  const handleQuickCycleTiming = () => {
+    setSettings((s) => {
+      if (s.timingMode === 'duration') {
+        const idx = DURATION_PRESETS.indexOf(s.targetDurationSec as (typeof DURATION_PRESETS)[number]);
+        const nextSec = DURATION_PRESETS[(idx + 1) % DURATION_PRESETS.length];
+        return { ...s, targetDurationSec: nextSec };
+      }
+      const idx = SPEED_PRESETS.indexOf(s.speedMultiplier as (typeof SPEED_PRESETS)[number]);
+      const nextMult = SPEED_PRESETS[(idx + 1) % SPEED_PRESETS.length];
+      return { ...s, speedMultiplier: nextMult };
+    });
   };
 
   const handleRestart = () => {
@@ -753,27 +774,124 @@ export function App() {
               )}
             </div>
 
-            {/* Playback Speed */}
-            <div className="control-group">
-              <label className="sub-label">애니메이션 속도</label>
-              <div className="segmented-three">
-                {(
-                  [
-                    ['fast', '빠르게'],
-                    ['normal', '보통'],
-                    ['cinematic', '여유롭게'],
-                  ] as const
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    className={`seg-btn ${settings.speed === val ? 'active' : ''}`}
-                    onClick={() => setSettings((s) => ({ ...s, speed: val }))}
-                  >
-                    {label}
-                  </button>
-                ))}
+            {/* Video Length / Playback Speed Controls (Target Duration Fit is default) */}
+            <div className="control-group timing-card">
+              <div className="slider-head">
+                <label className="sub-label">
+                  {settings.timingMode === 'duration' ? <Timer size={13} /> : <Gauge size={13} />}
+                  영상 길이 · 배속
+                </label>
+                <span className="slider-val">예상 {plan.totalDuration.toFixed(1)}초</span>
               </div>
+
+              <div className="segmented-two">
+                <button
+                  type="button"
+                  className={`seg-btn ${settings.timingMode === 'duration' ? 'active' : ''}`}
+                  onClick={() => setSettings((s) => ({ ...s, timingMode: 'duration' }))}
+                >
+                  <Timer size={14} /> 목표 시간 맞춤
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${settings.timingMode === 'speed' ? 'active' : ''}`}
+                  onClick={() => setSettings((s) => ({ ...s, timingMode: 'speed' }))}
+                >
+                  <Gauge size={14} /> 배속 조절
+                </button>
+              </div>
+
+              {settings.timingMode === 'duration' ? (
+                <>
+                  <div className="segmented-four">
+                    {DURATION_PRESETS.map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        className={`seg-btn ${settings.targetDurationSec === sec ? 'active' : ''}`}
+                        onClick={() => setSettings((s) => ({ ...s, targetDurationSec: sec }))}
+                      >
+                        {sec}초
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="slider-subrow">
+                    <span>목표 길이 직접 조절</span>
+                    <strong>{settings.targetDurationSec}초</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={120}
+                    step={5}
+                    value={settings.targetDurationSec}
+                    onChange={(e) =>
+                      setSettings((s) => ({ ...s, targetDurationSec: Number(e.target.value) }))
+                    }
+                    className="range-slider"
+                  />
+
+                  <label className="toggle-row compact-toggle">
+                    <span>구간이 많으면 핵심 경로 자동 정리</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.autoCondense}
+                      onChange={(e) =>
+                        setSettings((s) => ({ ...s, autoCondense: e.target.checked }))
+                      }
+                    />
+                  </label>
+
+                  {plan.wasCondensed ? (
+                    <div className="condense-notice">
+                      전체 <strong>{plan.originalEnabledCount}개</strong> 중 핵심{' '}
+                      <strong>{plan.plannedSegments.length}개</strong> 경로로 자동 정리됨 (엔딩
+                      요약은 전체 통계 반영)
+                    </div>
+                  ) : (
+                    <div className="timing-helper-note">
+                      지정한 {settings.targetDurationSec}초에 맞춰 구간 속도와 인트로·요약 길이를
+                      자동 조절합니다.
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="segmented-five">
+                    {SPEED_PRESETS.map((mult) => (
+                      <button
+                        key={mult}
+                        type="button"
+                        className={`seg-btn ${settings.speedMultiplier === mult ? 'active' : ''}`}
+                        onClick={() => setSettings((s) => ({ ...s, speedMultiplier: mult }))}
+                      >
+                        {mult}x
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="slider-subrow">
+                    <span>세부 배속</span>
+                    <strong>{settings.speedMultiplier.toFixed(1)}x</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={10}
+                    step={0.5}
+                    value={settings.speedMultiplier}
+                    onChange={(e) =>
+                      setSettings((s) => ({ ...s, speedMultiplier: Number(e.target.value) }))
+                    }
+                    className="range-slider"
+                  />
+                  <div className="timing-helper-note">
+                    모든 활성화 구간({plan.originalEnabledCount}개)을 {settings.speedMultiplier}배속으로
+                    재생·저장합니다.
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Route Color Mode */}
@@ -944,6 +1062,7 @@ export function App() {
           onTogglePlay={handleTogglePlay}
           onRestart={handleRestart}
           onJumpToSummary={handleJumpToSummary}
+          onQuickCycleTiming={handleQuickCycleTiming}
           exportProgress={exportProgress}
           lastExport={lastExport}
           onCancelExport={handleCancelExport}
@@ -955,6 +1074,8 @@ export function App() {
           segments={yearSegments}
           summary={summary}
           activeSegmentIndex={activeSegmentIndex}
+          wasCondensed={plan.wasCondensed}
+          condensedSegmentIds={plan.condensedSegmentIds}
           onSelectSegment={handleSelectSegment}
           onToggleSegment={handleToggleSegment}
           onChangeTransport={handleChangeTransport}

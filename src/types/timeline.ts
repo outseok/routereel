@@ -13,7 +13,7 @@ export type MapTheme = 'dark' | 'light';
 export type MapStyle = 'dark' | 'light' | 'korean' | 'satellite';
 export type RouteColorMode = 'transport' | 'gradient';
 export type VideoQuality = '720p' | '1080p';
-export type PlaybackSpeed = 'fast' | 'normal' | 'cinematic';
+export type TimingMode = 'duration' | 'speed';
 
 export interface GeoPoint {
   lat: number;
@@ -99,7 +99,10 @@ export interface VideoSettings {
   mapStyle: MapStyle;
   maptilerApiKey: string;
   routeColorMode: RouteColorMode;
-  speed: PlaybackSpeed;
+  timingMode: TimingMode;
+  targetDurationSec: number;
+  speedMultiplier: number;
+  autoCondense: boolean;
   quality: VideoQuality;
   fps: 30 | 60;
   titleOverride: string;

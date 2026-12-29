@@ -3,12 +3,14 @@ import {
   CheckCircle2,
   Download,
   Film,
+  Gauge,
   Loader2,
   Pause,
   Play,
   RotateCcw,
   Share2,
   Sparkles,
+  Timer,
   X,
 } from 'lucide-react';
 import {
@@ -32,6 +34,7 @@ interface Props {
   onTogglePlay: () => void;
   onRestart: () => void;
   onJumpToSummary: () => void;
+  onQuickCycleTiming: () => void;
   exportProgress: ExportProgress | null;
   lastExport: ExportResult | null;
   onCancelExport: () => void;
@@ -56,6 +59,7 @@ export const VideoPreviewStage: React.FC<Props> = ({
   onTogglePlay,
   onRestart,
   onJumpToSummary,
+  onQuickCycleTiming,
   exportProgress,
   lastExport,
   onCancelExport,
@@ -219,6 +223,26 @@ export const VideoPreviewStage: React.FC<Props> = ({
           </div>
 
           <div className="playback-right-btns">
+            <button
+              type="button"
+              className="btn-ghost-sm timing-quick-pill"
+              onClick={onQuickCycleTiming}
+              title={
+                settings.timingMode === 'duration'
+                  ? '클릭해서 목표 영상 시간(15/30/45/60초) 빠르게 변경'
+                  : '클릭해서 배속(0.5x/1x/2x/4x/8x) 빠르게 변경'
+              }
+            >
+              {settings.timingMode === 'duration' ? (
+                <>
+                  <Timer size={13} /> {settings.targetDurationSec}초 맞춤
+                </>
+              ) : (
+                <>
+                  <Gauge size={13} /> {settings.speedMultiplier}x
+                </>
+              )}
+            </button>
             {settings.showSummary && (
               <button
                 type="button"

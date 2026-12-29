@@ -20,6 +20,8 @@ interface Props {
   segments: TimelineSegment[];
   summary: TimelineSummary;
   activeSegmentIndex: number;
+  wasCondensed: boolean;
+  condensedSegmentIds: Set<string>;
   onSelectSegment: (index: number) => void;
   onToggleSegment: (id: string) => void;
   onChangeTransport: (id: string, mode: TransportMode) => void;
@@ -30,6 +32,8 @@ export const TimelineInspector: React.FC<Props> = ({
   segments,
   summary,
   activeSegmentIndex,
+  wasCondensed,
+  condensedSegmentIds,
   onSelectSegment,
   onToggleSegment,
   onChangeTransport,
@@ -89,6 +93,14 @@ export const TimelineInspector: React.FC<Props> = ({
           <span className="section-hint">원 클릭 시 이동수단 변경</span>
         </div>
 
+        {wasCondensed && (
+          <div className="condense-notice">
+            목표 시간에 맞춰 핵심 <strong>{condensedSegmentIds.size}개</strong> 구간만 지도
+            애니메이션으로 재생되며, 전체 <strong>{segments.length}개</strong> 기록은 엔딩 요약에
+            모두 집계됩니다.
+          </div>
+        )}
+
         {segments.length === 0 ? (
           <div className="empty-list">
             <MapPin size={24} />
@@ -99,11 +111,12 @@ export const TimelineInspector: React.FC<Props> = ({
             {segments.map((seg, idx) => {
               const isCurrent = idx === activeSegmentIndex;
               const isOpenPicker = editingModeId === seg.id;
+              const isSkippedByCondense = wasCondensed && seg.enabled && !condensedSegmentIds.has(seg.id);
 
               return (
                 <div
                   key={seg.id}
-                  className={`segment-row ${isCurrent ? 'is-active' : ''} ${!seg.enabled ? 'is-disabled' : ''}`}
+                  className={`segment-row ${isCurrent ? 'is-active' : ''} ${!seg.enabled ? 'is-disabled' : ''} ${isSkippedByCondense ? 'is-condensed-skip' : ''}`}
                 >
                   <div className="segment-row-main">
                     <button
