@@ -320,11 +320,11 @@ export function drawTransportCircleBadge(
     ctx.globalAlpha = opacity;
   }
 
-  // Drop shadow for crisp separation from map tiles
-  ctx.save();
-  ctx.shadowColor = opts.isLight ? 'rgba(15, 23, 42, 0.28)' : 'rgba(0, 0, 0, 0.65)';
-  ctx.shadowBlur = opts.variant === 'active' ? 18 : 10;
-  ctx.shadowOffsetY = 3;
+  // Lightweight layered shadow (avoids expensive Canvas shadowBlur Gaussian pass!)
+  ctx.beginPath();
+  ctx.arc(0, opts.variant === 'active' ? 3 : 2, radius + (opts.variant === 'active' ? 3 : 2), 0, Math.PI * 2);
+  ctx.fillStyle = opts.isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(0, 0, 0, 0.42)';
+  ctx.fill();
 
   // Main filled circle
   ctx.beginPath();
@@ -336,7 +336,6 @@ export function drawTransportCircleBadge(
         ? '#ffffff'
         : '#0f172a';
   ctx.fill();
-  ctx.restore();
 
   // Crisp ring border
   ctx.beginPath();
@@ -383,14 +382,13 @@ export function drawTransportCircleBadge(
     const pillW = textW + padX * 2;
     const pillY = radius + 9;
 
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 2;
+    roundRectPath(ctx, -pillW / 2 - 1, pillY + 2, pillW + 2, pillH + 1, (pillH + 1) / 2);
+    ctx.fillStyle = opts.isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(0, 0, 0, 0.42)';
+    ctx.fill();
+
     roundRectPath(ctx, -pillW / 2, pillY, pillW, pillH, pillH / 2);
     ctx.fillStyle = opts.isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(15, 23, 42, 0.92)';
     ctx.fill();
-    ctx.restore();
 
     roundRectPath(ctx, -pillW / 2, pillY, pillW, pillH, pillH / 2);
     ctx.lineWidth = 1.5;

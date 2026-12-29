@@ -74,7 +74,7 @@ const DEFAULT_SETTINGS: VideoSettings = {
   speedMultiplier: 1,
   autoCondense: true,
   quality: isMobileDevice() ? '720p' : '1080p',
-  fps: 30,
+  fps: isMobileDevice() ? 30 : 60,
   titleOverride: '',
   subtitleOverride: '',
   showLabels: true,
@@ -112,7 +112,8 @@ export function App() {
   const [settings, setSettings] = useState<VideoSettings>(DEFAULT_SETTINGS);
   const [formatPref, setFormatPref] = useState<ExportFormatPreference>('auto');
 
-  const [currentTime, setCurrentTime] = useState<number>(0);
+  const [seekTarget, setSeekTarget] = useState<{ time: number; seq: number }>({ time: 0, seq: 0 });
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -179,44 +180,15 @@ export function App() {
     [yearSegments, settings, previewRes.width, previewRes.height]
   );
 
-  // Clamp currentTime if plan duration shrinks
-  useEffect(() => {
-    setCurrentTime((t) => Math.min(t, plan.totalDuration));
-  }, [plan.totalDuration]);
+  const seekTo = useCallback((time: number) => {
+    setSeekTarget((prev) => ({ time, seq: prev.seq + 1 }));
+  }, []);
 
-  // Smooth preview playback loop
-  useEffect(() => {
-    if (!isPlaying || exportProgress) return;
-    let rafId = 0;
-    let lastPerf = performance.now();
-
-    const step = (now: number) => {
-      const dt = Math.min(0.1, (now - lastPerf) / 1000);
-      lastPerf = now;
-
-      setCurrentTime((prev) => {
-        const next = prev + dt;
-        if (next >= plan.totalDuration) {
-          setIsPlaying(false);
-          return plan.totalDuration;
-        }
-        return next;
-      });
-      rafId = requestAnimationFrame(step);
-    };
-
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, plan.totalDuration, exportProgress]);
-
-  // Identify currently active segment index in yearSegments
+  // Identify currently active segment index in yearSegments (only updates when active leg changes!)
   const activeSegmentIndex = useMemo(() => {
-    const activePlanned = plan.plannedSegments.find(
-      (ps) => currentTime >= ps.startTime && currentTime <= ps.endTime
-    );
-    if (!activePlanned) return -1;
-    return yearSegments.findIndex((s) => s.id === activePlanned.segment.id);
-  }, [plan.plannedSegments, currentTime, yearSegments]);
+    if (!activeSegmentId) return -1;
+    return yearSegments.findIndex((s) => s.id === activeSegmentId);
+  }, [activeSegmentId, yearSegments]);
 
   const loadPayloads = useCallback(
     (
@@ -249,7 +221,7 @@ export function App() {
           subtitleOverride: '',
           minDistanceKm: result.allSegments.length > 50 ? 1 : 0,
         }));
-        setCurrentTime(0);
+        seekTo(0);
         setIsPlaying(true);
       } catch (err) {
         setUploadError(err instanceof Error ? err.message : 'JSON 파일을 분석하지 못했습니다.');
@@ -311,7 +283,7 @@ export function App() {
     if (found) {
       setIsPlaying(false);
       // Jump to mid-animation so user immediately sees the moving line & circular transport badge
-      setCurrentTime(found.startTime + found.duration * 0.52);
+      seekTo(found.startTime + found.duration * 0.52);
     }
   };
 
@@ -321,19 +293,30 @@ export function App() {
     }
     setIsPlaying(false);
     // Jump ~1.4s into summary so all staggered KPI cards & count-up animations are fully crisp
-    setCurrentTime(Math.min(plan.totalDuration, plan.summaryStart + 1.4));
+    seekTo(Math.min(plan.totalDuration, plan.summaryStart + 1.4));
   };
 
-  const handleTogglePlay = () => {
-    if (isPlaying) {
-      setIsPlaying(false);
-    } else {
-      if (currentTime >= plan.totalDuration - 0.05) {
-        setCurrentTime(0);
+  const handleTogglePlay = useCallback(
+    (currentTimeSec: number) => {
+      if (isPlaying) {
+        setIsPlaying(false);
+      } else {
+        if (currentTimeSec >= plan.totalDuration - 0.05) {
+          seekTo(0);
+        }
+        setIsPlaying(true);
       }
-      setIsPlaying(true);
-    }
-  };
+    },
+    [isPlaying, plan.totalDuration, seekTo]
+  );
+
+  const handleUserScrub = useCallback(() => {
+    setIsPlaying(false);
+  }, []);
+
+  const handlePlaybackEnded = useCallback(() => {
+    setIsPlaying(false);
+  }, []);
 
   const handleQuickCycleTiming = () => {
     setSettings((s) => {
@@ -349,7 +332,7 @@ export function App() {
   };
 
   const handleRestart = () => {
-    setCurrentTime(0);
+    seekTo(0);
     setIsPlaying(true);
   };
 
@@ -646,7 +629,7 @@ export function App() {
                   className={`year-pill ${selectedYear === yr ? 'active' : ''}`}
                   onClick={() => {
                     setSelectedYear(yr);
-                    setCurrentTime(0);
+                    seekTo(0);
                     setIsPlaying(true);
                   }}
                 >
@@ -659,7 +642,7 @@ export function App() {
                   className={`year-pill ${selectedYear === 'all' ? 'active' : ''}`}
                   onClick={() => {
                     setSelectedYear('all');
-                    setCurrentTime(0);
+                    seekTo(0);
                     setIsPlaying(true);
                   }}
                 >
@@ -997,11 +980,16 @@ export function App() {
               </label>
             </div>
 
-            {/* Export Resolution & Format */}
+            {/* Export Resolution, FPS & Format */}
             <div className="control-group export-options-box">
-              <label className="sub-label">
-                <Film size={13} /> 내보내기 화질 · 포맷
-              </label>
+              <div className="slider-head">
+                <label className="sub-label">
+                  <Film size={13} /> 내보내기 화질 · 프레임
+                </label>
+                {supportedFormats.webCodecs && (
+                  <span className="slider-val">무끊김 MP4 지원</span>
+                )}
+              </div>
               <div className="segmented-two">
                 <button
                   type="button"
@@ -1016,6 +1004,22 @@ export function App() {
                   onClick={() => setSettings((s) => ({ ...s, quality: '720p' }))}
                 >
                   720p HD
+                </button>
+              </div>
+              <div className="segmented-two">
+                <button
+                  type="button"
+                  className={`seg-btn ${settings.fps === 60 ? 'active' : ''}`}
+                  onClick={() => setSettings((s) => ({ ...s, fps: 60 }))}
+                >
+                  60fps (초부드러움)
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${settings.fps === 30 ? 'active' : ''}`}
+                  onClick={() => setSettings((s) => ({ ...s, fps: 30 }))}
+                >
+                  30fps (빠른 저장)
                 </button>
               </div>
               <div className="segmented-three">
@@ -1053,13 +1057,12 @@ export function App() {
           summary={summary}
           settings={settings}
           tileManager={tileManagerRef.current}
-          currentTime={currentTime}
+          seekTarget={seekTarget}
           isPlaying={isPlaying}
-          onTimeChange={(t) => {
-            setIsPlaying(false);
-            setCurrentTime(t);
-          }}
+          onActiveSegmentChange={setActiveSegmentId}
+          onPlaybackEnded={handlePlaybackEnded}
           onTogglePlay={handleTogglePlay}
+          onUserScrub={handleUserScrub}
           onRestart={handleRestart}
           onJumpToSummary={handleJumpToSummary}
           onQuickCycleTiming={handleQuickCycleTiming}

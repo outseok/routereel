@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -13,11 +13,8 @@ import {
   Timer,
   X,
 } from 'lucide-react';
-import {
-  TimelineSummary,
-  VideoSettings,
-} from '../types/timeline';
-import { StoryboardPlan } from '../engine/AnimationTimeline';
+import { TimelineSummary, VideoSettings } from '../types/timeline';
+import { sampleStoryboardCameras, StoryboardPlan } from '../engine/AnimationTimeline';
 import { MapTileManager } from '../engine/MapTileManager';
 import { renderTimelineFrame } from '../engine/VideoCanvasRenderer';
 import { canShareFile, ExportProgress, ExportResult } from '../engine/VideoExporter';
@@ -28,10 +25,12 @@ interface Props {
   summary: TimelineSummary;
   settings: VideoSettings;
   tileManager: MapTileManager;
-  currentTime: number;
+  seekTarget: { time: number; seq: number };
   isPlaying: boolean;
-  onTimeChange: (t: number) => void;
-  onTogglePlay: () => void;
+  onActiveSegmentChange: (segmentId: string | null) => void;
+  onPlaybackEnded: () => void;
+  onTogglePlay: (currentTimeSec: number) => void;
+  onUserScrub: () => void;
   onRestart: () => void;
   onJumpToSummary: () => void;
   onQuickCycleTiming: () => void;
@@ -42,10 +41,26 @@ interface Props {
 }
 
 function formatClock(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const tenth = Math.floor((sec % 1) * 10);
+  const clamped = Math.max(0, sec);
+  const m = Math.floor(clamped / 60);
+  const s = Math.floor(clamped % 60);
+  const tenth = Math.floor((clamped % 1) * 10);
   return `${m}:${String(s).padStart(2, '0')}.${tenth}`;
+}
+
+function getPhaseLabel(plan: StoryboardPlan, t: number): string {
+  if (t < plan.introEnd) return '인트로';
+  if (t < plan.journeyEnd) return '경로 애니메이션';
+  if (t < plan.summaryStart) return '전체 지도 뷰';
+  return '엔딩 요약';
+}
+
+function findActiveSegmentId(plan: StoryboardPlan, t: number): string | null {
+  if (t < plan.journeyStart || t >= plan.journeyEnd) return null;
+  for (const ps of plan.plannedSegments) {
+    if (t >= ps.startTime && t <= ps.endTime) return ps.segment.id;
+  }
+  return null;
 }
 
 export const VideoPreviewStage: React.FC<Props> = ({
@@ -53,10 +68,12 @@ export const VideoPreviewStage: React.FC<Props> = ({
   summary,
   settings,
   tileManager,
-  currentTime,
+  seekTarget,
   isPlaying,
-  onTimeChange,
+  onActiveSegmentChange,
+  onPlaybackEnded,
   onTogglePlay,
+  onUserScrub,
   onRestart,
   onJumpToSummary,
   onQuickCycleTiming,
@@ -66,37 +83,141 @@ export const VideoPreviewStage: React.FC<Props> = ({
   onDismissExport,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const timeRef = useRef(currentTime);
-  timeRef.current = currentTime;
+  const clockCurrentRef = useRef<HTMLElement | null>(null);
+  const phaseLabelRef = useRef<HTMLSpanElement | null>(null);
+  const playheadRef = useRef<HTMLDivElement | null>(null);
+  const scrubberInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Trigger re-render when map tiles finish loading asynchronously
-  useEffect(() => {
-    const paint = () => {
+  const timeRef = useRef<number>(seekTarget.time);
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  const lastReportedSegRef = useRef<string | null>(null);
+  const planRef = useRef(plan);
+  const summaryRef = useRef(summary);
+  const settingsRef = useRef(settings);
+
+  isPlayingRef.current = isPlaying;
+  planRef.current = plan;
+  summaryRef.current = summary;
+  settingsRef.current = settings;
+
+  // Imperatively paint one frame + sync lightweight DOM indicators (ZERO React re-render!)
+  const paintAt = useCallback(
+    (t: number) => {
+      const curPlan = planRef.current;
+      const clamped = Math.max(0, Math.min(curPlan.totalDuration, t));
+      timeRef.current = clamped;
+
       const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return;
-      renderTimelineFrame(ctx, plan, timeRef.current, summary, settings, tileManager);
+      if (canvas) {
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (ctx) {
+          renderTimelineFrame(
+            ctx,
+            curPlan,
+            clamped,
+            summaryRef.current,
+            settingsRef.current,
+            tileManager
+          );
+        }
+      }
+
+      if (clockCurrentRef.current) {
+        clockCurrentRef.current.textContent = formatClock(clamped);
+      }
+      if (phaseLabelRef.current) {
+        phaseLabelRef.current.textContent = getPhaseLabel(curPlan, clamped);
+      }
+      const pct = curPlan.totalDuration > 0 ? Math.min(100, (clamped / curPlan.totalDuration) * 100) : 0;
+      if (playheadRef.current) {
+        playheadRef.current.style.width = `${pct}%`;
+      }
+      if (scrubberInputRef.current) {
+        scrubberInputRef.current.value = String(clamped);
+      }
+
+      const segId = findActiveSegmentId(curPlan, clamped);
+      if (segId !== lastReportedSegRef.current) {
+        lastReportedSegRef.current = segId;
+        onActiveSegmentChange(segId);
+      }
+    },
+    [tileManager, onActiveSegmentChange]
+  );
+
+  // Respond to explicit external seeks (restart, jump to summary, click segment)
+  useEffect(() => {
+    paintAt(seekTarget.time);
+  }, [seekTarget.seq, seekTarget.time, paintAt]);
+
+  // Repaint when plan / summary / settings change (e.g. map style, aspect ratio, title)
+  useEffect(() => {
+    paintAt(Math.min(timeRef.current, plan.totalDuration));
+  }, [plan, summary, settings, paintAt]);
+
+  // Silently background-preload trajectory tiles so live playback glides without network stalls!
+  useEffect(() => {
+    if (plan.plannedSegments.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const cams = sampleStoryboardCameras(plan);
+      // Pick up to ~40 representative cameras across the year for gentle background warm-up
+      const stride = Math.max(1, Math.floor(cams.length / 40));
+      const warmCams = cams.filter((_, i) => i % stride === 0);
+      void tileManager.preloadForCameras(
+        warmCams,
+        plan.width,
+        plan.height,
+        settings.mapStyle,
+        settings.maptilerApiKey
+      );
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [plan, settings.mapStyle, settings.maptilerApiKey, tileManager]);
+
+  // Only repaint on async tile arrival when paused (during playback rAF already paints at 60fps!)
+  useEffect(() => {
+    tileManager.setOnTileLoaded(() => {
+      if (!isPlayingRef.current) {
+        paintAt(timeRef.current);
+      }
+    });
+  }, [tileManager, paintAt]);
+
+  // Silky 60fps imperative playback loop (0 React re-renders per frame!)
+  useEffect(() => {
+    if (!isPlaying || exportProgress) return;
+    let rafId = 0;
+    let lastPerf = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0, (now - lastPerf) / 1000));
+      lastPerf = now;
+
+      const curPlan = planRef.current;
+      const next = timeRef.current + dt;
+
+      if (next >= curPlan.totalDuration) {
+        paintAt(curPlan.totalDuration);
+        onPlaybackEnded();
+        return;
+      }
+
+      paintAt(next);
+      rafId = requestAnimationFrame(step);
     };
 
-    tileManager.setOnTileLoaded(() => {
-      requestAnimationFrame(paint);
-    });
-    paint();
-  }, [plan, summary, settings, tileManager, currentTime]);
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, exportProgress, paintAt, onPlaybackEnded]);
 
-  const progressRatio = plan.totalDuration > 0 ? currentTime / plan.totalDuration : 0;
   const introEndPct = (plan.introEnd / plan.totalDuration) * 100;
   const summaryStartPct = (plan.summaryStart / plan.totalDuration) * 100;
-
-  const phaseLabel =
-    currentTime < plan.introEnd
-      ? '인트로'
-      : currentTime < plan.journeyEnd
-        ? '경로 애니메이션'
-        : currentTime < plan.summaryStart
-          ? '전체 지도 뷰'
-          : '엔딩 요약';
 
   return (
     <main className="preview-stage">
@@ -104,7 +225,7 @@ export const VideoPreviewStage: React.FC<Props> = ({
       <div className="stage-topbar">
         <div className="canvas-phase-pill">
           <span className="phase-dot" />
-          <span>{phaseLabel}</span>
+          <span ref={phaseLabelRef}>{getPhaseLabel(plan, timeRef.current)}</span>
           <span className="phase-res">
             {settings.aspectRatio} · 프리뷰 {plan.width}×{plan.height}
           </span>
@@ -122,7 +243,7 @@ export const VideoPreviewStage: React.FC<Props> = ({
             width={plan.width}
             height={plan.height}
             className="video-canvas"
-            onClick={onTogglePlay}
+            onClick={() => onTogglePlay(timeRef.current)}
           />
 
           {/* Export Progress Overlay */}
@@ -130,7 +251,7 @@ export const VideoPreviewStage: React.FC<Props> = ({
             <div className="export-overlay">
               <div className="export-modal-card">
                 <Loader2 size={32} className="spin accent-icon" />
-                <h4>영상 만드는 중...</h4>
+                <h4>무끊김 영상 만드는 중...</h4>
                 <p>{exportProgress.message}</p>
                 <div className="export-progress-track">
                   <div
@@ -155,6 +276,7 @@ export const VideoPreviewStage: React.FC<Props> = ({
                 <span>
                   {lastExport.extension.toUpperCase()} · {lastExport.width}×{lastExport.height} ·{' '}
                   {lastExport.durationSec.toFixed(1)}초
+                  {lastExport.encoderMode === 'webcodecs-mp4' ? ' · 고정프레임' : ''}
                 </span>
               </div>
               <div className="export-done-actions">
@@ -202,7 +324,7 @@ export const VideoPreviewStage: React.FC<Props> = ({
             <button
               type="button"
               className="play-main-btn"
-              onClick={onTogglePlay}
+              onClick={() => onTogglePlay(timeRef.current)}
               disabled={plan.plannedSegments.length === 0}
               title={isPlaying ? '일시정지' : '재생'}
             >
@@ -217,7 +339,7 @@ export const VideoPreviewStage: React.FC<Props> = ({
               <RotateCcw size={16} />
             </button>
             <div className="clock-readout">
-              <strong>{formatClock(currentTime)}</strong>
+              <strong ref={clockCurrentRef}>{formatClock(timeRef.current)}</strong>
               <span> / {formatClock(plan.totalDuration)}</span>
             </div>
           </div>
@@ -274,7 +396,6 @@ export const VideoPreviewStage: React.FC<Props> = ({
             />
           </div>
 
-          {/* Segment tick markers colored by transport mode */}
           <div className="scrubber-ticks">
             {plan.plannedSegments.map((ps) => {
               const leftPct = (ps.startTime / plan.totalDuration) * 100;
@@ -293,19 +414,20 @@ export const VideoPreviewStage: React.FC<Props> = ({
           </div>
 
           <input
+            ref={scrubberInputRef}
             type="range"
             className="scrubber-input"
             min={0}
             max={plan.totalDuration}
             step={0.02}
-            value={Math.min(plan.totalDuration, currentTime)}
-            onChange={(e) => onTimeChange(Number(e.target.value))}
+            defaultValue={0}
+            onChange={(e) => {
+              onUserScrub();
+              paintAt(Number(e.target.value));
+            }}
             aria-label="영상 타임라인 탐색"
           />
-          <div
-            className="scrubber-playhead"
-            style={{ width: `${Math.min(100, progressRatio * 100)}%` }}
-          />
+          <div ref={playheadRef} className="scrubber-playhead" style={{ width: '0%' }} />
         </div>
 
         <div className="scrubber-legend">

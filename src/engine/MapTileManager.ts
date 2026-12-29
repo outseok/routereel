@@ -102,9 +102,19 @@ function buildMapTilerUrl(
 export class MapTileManager {
   private cache = new Map<string, TileEntry>();
   private onTileLoadedCallback?: () => void;
+  private pendingNotify = false;
 
   public setOnTileLoaded(cb: () => void) {
     this.onTileLoadedCallback = cb;
+  }
+
+  private scheduleNotify() {
+    if (this.pendingNotify || !this.onTileLoadedCallback) return;
+    this.pendingNotify = true;
+    requestAnimationFrame(() => {
+      this.pendingNotify = false;
+      this.onTileLoadedCallback?.();
+    });
   }
 
   private getKey(
@@ -134,6 +144,7 @@ export class MapTileManager {
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
 
     const entry: TileEntry = {
       img,
@@ -150,12 +161,19 @@ export class MapTileManager {
 
     entry.promise = new Promise<void>((resolve) => {
       img.onload = () => {
-        entry.status = 'loaded';
-        this.onTileLoadedCallback?.();
-        resolve();
+        // Async decode off the main render frame prevents first-draw decode stutter!
+        const finalize = () => {
+          entry.status = 'loaded';
+          this.scheduleNotify();
+          resolve();
+        };
+        if (typeof img.decode === 'function') {
+          img.decode().then(finalize).catch(finalize);
+        } else {
+          finalize();
+        }
       };
       img.onerror = () => {
-        // If custom MapTiler key fails/invalid, seamlessly fall back to free key-less tile!
         if (!triedFallback) {
           triedFallback = true;
           img.src = fallbackUrl;
@@ -169,7 +187,7 @@ export class MapTileManager {
     img.src = primaryUrl;
     this.cache.set(key, entry);
 
-    if (this.cache.size > 1600) {
+    if (this.cache.size > 2200) {
       const oldestKey = this.cache.keys().next().value;
       if (oldestKey) this.cache.delete(oldestKey);
     }
@@ -250,25 +268,6 @@ export class MapTileManager {
     ctx.fillStyle = cfg.baseBg;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle cartographic grid fallback (only visible if offline)
-    ctx.save();
-    ctx.strokeStyle = cfg.isLightHud ? 'rgba(15, 23, 42, 0.045)' : 'rgba(148, 163, 184, 0.05)';
-    ctx.lineWidth = 1;
-    const gridGap = 96;
-    for (let x = 0; x < width; x += gridGap) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height);
-      ctx.stroke();
-    }
-    for (let y = 0; y < height; y += gridGap) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-      ctx.stroke();
-    }
-    ctx.restore();
-
     const { tiles } = this.getVisibleTiles(camera, width, height, style);
 
     // 1. Base geography layer
@@ -292,15 +291,12 @@ export class MapTileManager {
       }
     }
 
-    // Subtle cinematic tint for dark/satellite styles so glowing route lines stand out sharply
     if (cfg.darkTint && !hasCustomKey) {
-      ctx.save();
       ctx.fillStyle = cfg.darkTint;
       ctx.fillRect(0, 0, width, height);
-      ctx.restore();
     }
 
-    // 2. Reference label overlay (only needed for free Esri 2-layer services; MapTiler already bakes labels)
+    // 2. Subtle reference label overlay
     if (cfg.useRefLayer && !hasCustomKey) {
       ctx.save();
       ctx.globalAlpha = cfg.refAlpha;
@@ -313,21 +309,21 @@ export class MapTileManager {
       ctx.restore();
     }
 
-    // Subtle radial vignette
+    // Lightweight edge framing vignette
     const vignette = ctx.createRadialGradient(
       width / 2,
       height / 2,
-      Math.min(width, height) * 0.26,
+      Math.min(width, height) * 0.28,
       width / 2,
       height / 2,
       Math.max(width, height) * 0.78
     );
     if (!cfg.isLightHud) {
       vignette.addColorStop(0, 'rgba(6, 10, 22, 0)');
-      vignette.addColorStop(1, 'rgba(4, 7, 15, 0.44)');
+      vignette.addColorStop(1, 'rgba(4, 7, 15, 0.42)');
     } else {
       vignette.addColorStop(0, 'rgba(255, 255, 255, 0)');
-      vignette.addColorStop(1, 'rgba(15, 23, 42, 0.14)');
+      vignette.addColorStop(1, 'rgba(15, 23, 42, 0.12)');
     }
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, width, height);
@@ -371,6 +367,10 @@ export class MapTileManager {
     }
   }
 
+  /**
+   * Preloads all tiles AND parent-zoom fallback tiles along the full trajectory,
+   * including async decode, so playback and video export never stall on tile pop-in.
+   */
   public async preloadForCameras(
     cameras: CameraState[],
     width: number,
@@ -386,13 +386,21 @@ export class MapTileManager {
 
     const needed = new Map<string, { layer: LayerKind; z: number; x: number; y: number }>();
 
+    const register = (layer: LayerKind, z: number, x: number, y: number) => {
+      const key = this.getKey(style, layer, z, x, y, keySig);
+      if (!needed.has(key)) {
+        needed.set(key, { layer, z, x, y });
+      }
+    };
+
     for (const cam of cameras) {
       const { tiles } = this.getVisibleTiles(cam, width, height, style);
       for (const t of tiles) {
         for (const layer of layers) {
-          const key = this.getKey(style, layer, t.z, t.x, t.y, keySig);
-          if (!needed.has(key)) {
-            needed.set(key, { layer, z: t.z, x: t.x, y: t.y });
+          register(layer, t.z, t.x, t.y);
+          // Also warm parent base tile so zoom transitions are always seamless
+          if (layer === 'base' && t.z > 2) {
+            register('base', t.z - 1, Math.floor(t.x / 2), Math.floor(t.y / 2));
           }
         }
       }
@@ -405,7 +413,7 @@ export class MapTileManager {
     }
 
     let done = 0;
-    const concurrency = 14;
+    const concurrency = 16;
     let cursor = 0;
 
     const worker = async () => {
@@ -423,7 +431,7 @@ export class MapTileManager {
         if (entry.status === 'loading' && entry.promise) {
           await Promise.race([
             entry.promise,
-            new Promise<void>((r) => setTimeout(r, 4500)),
+            new Promise<void>((r) => setTimeout(r, 4000)),
           ]);
         }
         done++;

@@ -196,8 +196,12 @@ function drawPlacePin(
 
   const radius = (isHighlighted ? 9.5 : 6.5) * s;
   ctx.globalAlpha = 1;
-  ctx.shadowColor = isLight ? 'rgba(15, 23, 42, 0.28)' : 'rgba(0, 0, 0, 0.7)';
-  ctx.shadowBlur = 10 * s;
+
+  // Fast shadow disc (avoids expensive shadowBlur)
+  ctx.beginPath();
+  ctx.arc(x, y + 1.5 * s, radius + 2.5 * s, 0, Math.PI * 2);
+  ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(0, 0, 0, 0.44)';
+  ctx.fill();
 
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
@@ -250,10 +254,11 @@ function drawPlaceLabelPill(
   }
   occupiedBoxes.push({ x: boxX, y: boxY, w, h });
 
-  ctx.save();
-  ctx.shadowColor = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(0, 0, 0, 0.55)';
-  ctx.shadowBlur = 10 * s;
-  ctx.shadowOffsetY = 2 * s;
+  // Fast offset shadow pill
+  roundRectPath(ctx, boxX - 1 * s, boxY + 2 * s, w + 2 * s, h + 1 * s, (h + 1 * s) / 2);
+  ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(0, 0, 0, 0.42)';
+  ctx.fill();
+
   roundRectPath(ctx, boxX, boxY, w, h, h / 2);
   ctx.fillStyle = isLight
     ? isPrimary
@@ -263,7 +268,6 @@ function drawPlaceLabelPill(
       ? 'rgba(248, 250, 252, 0.95)'
       : 'rgba(15, 23, 42, 0.86)';
   ctx.fill();
-  ctx.restore();
 
   roundRectPath(ctx, boxX, boxY, w, h, h / 2);
   ctx.lineWidth = 1.2 * s;
@@ -440,13 +444,13 @@ function drawJourneyHud(
   const topPillH = 74 * s;
   const topLeftW = (isPortrait ? 310 : 340) * s;
 
-  ctx.save();
-  ctx.shadowColor = isLight ? 'rgba(15,23,42,0.12)' : 'rgba(0,0,0,0.45)';
-  ctx.shadowBlur = 18 * s;
+  roundRectPath(ctx, marginX - 2 * s, topY + 3 * s, topLeftW + 4 * s, topPillH + 2 * s, 21 * s);
+  ctx.fillStyle = isLight ? 'rgba(15,23,42,0.1)' : 'rgba(0,0,0,0.34)';
+  ctx.fill();
+
   roundRectPath(ctx, marginX, topY, topLeftW, topPillH, 20 * s);
   ctx.fillStyle = glassBg;
   ctx.fill();
-  ctx.restore();
 
   roundRectPath(ctx, marginX, topY, topLeftW, topPillH, 20 * s);
   ctx.strokeStyle = glassBorder;
@@ -482,13 +486,13 @@ function drawJourneyHud(
   const topRightW = (isPortrait ? 310 : 340) * s;
   const topRightX = width - marginX - topRightW;
 
-  ctx.save();
-  ctx.shadowColor = isLight ? 'rgba(15,23,42,0.12)' : 'rgba(0,0,0,0.45)';
-  ctx.shadowBlur = 18 * s;
+  roundRectPath(ctx, topRightX - 2 * s, topY + 3 * s, topRightW + 4 * s, topPillH + 2 * s, 21 * s);
+  ctx.fillStyle = isLight ? 'rgba(15,23,42,0.1)' : 'rgba(0,0,0,0.34)';
+  ctx.fill();
+
   roundRectPath(ctx, topRightX, topY, topRightW, topPillH, 20 * s);
   ctx.fillStyle = glassBg;
   ctx.fill();
-  ctx.restore();
 
   roundRectPath(ctx, topRightX, topY, topRightW, topPillH, 20 * s);
   ctx.strokeStyle = glassBorder;
@@ -519,13 +523,13 @@ function drawJourneyHud(
   const cardX = (width - cardW) / 2;
   const cardY = height - bottomMargin - cardH;
 
-  ctx.save();
-  ctx.shadowColor = isLight ? 'rgba(15,23,42,0.15)' : 'rgba(0,0,0,0.55)';
-  ctx.shadowBlur = 24 * s;
+  roundRectPath(ctx, cardX - 2 * s, cardY + 4 * s, cardW + 4 * s, cardH + 2 * s, 27 * s);
+  ctx.fillStyle = isLight ? 'rgba(15,23,42,0.12)' : 'rgba(0,0,0,0.38)';
+  ctx.fill();
+
   roundRectPath(ctx, cardX, cardY, cardW, cardH, 26 * s);
   ctx.fillStyle = glassBg;
   ctx.fill();
-  ctx.restore();
 
   roundRectPath(ctx, cardX, cardY, cardW, cardH, 26 * s);
   ctx.strokeStyle = glassBorder;
@@ -681,13 +685,12 @@ function drawEndingSummaryOverlay(
     const offsetY = (1 - enter) * 26 * s;
     ctx.save();
     ctx.globalAlpha = fade * enter;
-    ctx.shadowColor = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(0,0,0,0.4)';
-    ctx.shadowBlur = 22 * s;
-    ctx.shadowOffsetY = 6 * s;
+    roundRectPath(ctx, x - 2 * s, y + offsetY + 4 * s, w + 4 * s, h + 2 * s, 25 * s);
+    ctx.fillStyle = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(0,0,0,0.32)';
+    ctx.fill();
     roundRectPath(ctx, x, y + offsetY, w, h, 24 * s);
     ctx.fillStyle = cardBg;
     ctx.fill();
-    ctx.shadowColor = 'transparent';
     ctx.strokeStyle = cardBorder;
     ctx.lineWidth = 1.5 * s;
     ctx.stroke();

@@ -1,6 +1,11 @@
 import { GeoPoint, TimelineSegment, VideoSettings } from '../types/timeline';
-import { buildRouteGeoPoints, CameraState, computeFitCamera } from '../utils/geo';
-import { clamp01, easeInOutCubic } from './CanvasIcons';
+import {
+  buildRouteGeoPoints,
+  CameraState,
+  clampLat,
+  computeFitCamera,
+  latLngToWorld,
+} from '../utils/geo';
 
 export interface PlannedSegment {
   index: number;
@@ -11,6 +16,13 @@ export interface PlannedSegment {
   duration: number;
   camera: CameraState;
   cumulativeDistanceBefore: number;
+}
+
+interface MercatorKeyframe {
+  time: number;
+  wx: number; // world X at zoom 0 (0..256)
+  wy: number; // world Y at zoom 0 (0..256)
+  zoom: number;
 }
 
 export interface StoryboardPlan {
@@ -28,6 +40,7 @@ export interface StoryboardPlan {
   totalDuration: number;
   overviewCamera: CameraState;
   plannedSegments: PlannedSegment[];
+  cameraKeyframes: MercatorKeyframe[];
   originalEnabledCount: number;
   wasCondensed: boolean;
   condensedSegmentIds: Set<string>;
@@ -41,6 +54,18 @@ export function getCanvasResolution(
     return quality === '1080p' ? { width: 1080, height: 1920 } : { width: 720, height: 1280 };
   }
   return quality === '1080p' ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+}
+
+function world0ToLatLng(wx: number, wy: number): { lat: number; lng: number } {
+  const lng = (wx / 256) * 360 - 180;
+  const n = Math.PI - (2 * Math.PI * wy) / 256;
+  const lat = clampLat((180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))));
+  return { lat, lng };
+}
+
+function cameraToMercatorKeyframe(time: number, cam: CameraState): MercatorKeyframe {
+  const w = latLngToWorld(cam.lat, cam.lng, 0);
+  return { time, wx: w.x, wy: w.y, zoom: cam.zoom };
 }
 
 /**
@@ -74,7 +99,6 @@ function condenseSegmentsForBudget(
 
   const picked = new Set<number>();
 
-  // First ensure every active month gets at least 1 top representative segment
   const byMonth = new Map<number, typeof scored>();
   for (const item of scored) {
     const list = byMonth.get(item.month) ?? [];
@@ -89,19 +113,102 @@ function condenseSegmentsForBudget(
     }
   }
 
-  // Always include first and last trip of the year for clean narrative bookends
   if (picked.size < maxLegs) picked.add(0);
   if (picked.size < maxLegs) picked.add(active.length - 1);
 
-  // Fill remaining slots with highest-scoring legs overall
   const remaining = [...scored].sort((a, b) => b.score - a.score);
   for (const item of remaining) {
     if (picked.size >= maxLegs) break;
     picked.add(item.origIndex);
   }
 
-  // Restore strict chronological order
   return active.filter((_, idx) => picked.has(idx));
+}
+
+/**
+ * Smoothly damps violent zoom spikes between adjacent fast segments so the camera glides
+ * fluidly instead of slamming across 5 zoom levels in half a second.
+ */
+function dampCameraZoomSpikes(cameras: CameraState[], durations: number[]): CameraState[] {
+  if (cameras.length <= 2) return cameras;
+  const result = cameras.map((c) => ({ ...c }));
+
+  // Two-pass forward/backward rate limiter (~2.6 zoom levels per second max)
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 1; i < result.length; i++) {
+      const maxStep = Math.max(1.2, durations[i] * 2.5);
+      if (result[i].zoom > result[i - 1].zoom + maxStep) {
+        result[i].zoom = result[i - 1].zoom + maxStep;
+      }
+    }
+    for (let i = result.length - 2; i >= 0; i--) {
+      const maxStep = Math.max(1.2, durations[i + 1] * 2.5);
+      if (result[i].zoom > result[i + 1].zoom + maxStep) {
+        result[i].zoom = result[i + 1].zoom + maxStep;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Monotone cubic Hermite interpolation (Fritsch-Carlson PCHIP) for a 1D track.
+ * Guarantees C1 velocity continuity (zero snaps/jerks) AND zero overshoot/wobble!
+ */
+function evalMonotoneCubic(
+  times: number[],
+  values: number[],
+  t: number
+): number {
+  const n = times.length;
+  if (n === 0) return 0;
+  if (n === 1 || t <= times[0]) return values[0];
+  if (t >= times[n - 1]) return values[n - 1];
+
+  // Binary search interval [i, i+1]
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid] <= t) lo = mid;
+    else hi = mid;
+  }
+  const i = lo;
+  const h = times[i + 1] - times[i];
+  if (h <= 1e-6) return values[i];
+
+  const slopeAt = (idx: number): number => {
+    if (idx === 0) {
+      const dt = times[1] - times[0];
+      return dt > 1e-6 ? (values[1] - values[0]) / dt : 0;
+    }
+    if (idx === n - 1) {
+      const dt = times[n - 1] - times[n - 2];
+      return dt > 1e-6 ? (values[n - 1] - values[n - 2]) / dt : 0;
+    }
+    const dt0 = times[idx] - times[idx - 1];
+    const dt1 = times[idx + 1] - times[idx];
+    const d0 = dt0 > 1e-6 ? (values[idx] - values[idx - 1]) / dt0 : 0;
+    const d1 = dt1 > 1e-6 ? (values[idx + 1] - values[idx]) / dt1 : 0;
+    if (d0 * d1 <= 0) return 0;
+    // Weighted harmonic mean preserves monotonicity
+    const w1 = 2 * dt1 + dt0;
+    const w2 = dt1 + 2 * dt0;
+    return (w1 + w2) / (w1 / d0 + w2 / d1);
+  };
+
+  const m0 = slopeAt(i);
+  const m1 = slopeAt(i + 1);
+  const u = (t - times[i]) / h;
+  const u2 = u * u;
+  const u3 = u2 * u;
+
+  const h00 = 2 * u3 - 3 * u2 + 1;
+  const h10 = u3 - 2 * u2 + u;
+  const h01 = -2 * u3 + 3 * u2;
+  const h11 = u3 - u2;
+
+  return h00 * values[i] + h10 * h * m0 + h01 * values[i + 1] + h11 * h * m1;
 }
 
 export function buildStoryboardPlan(
@@ -118,7 +225,6 @@ export function buildStoryboardPlan(
   const padBottom = isPortrait ? height * 0.22 : height * 0.19;
   const padX = isPortrait ? width * 0.11 : width * 0.1;
 
-  // Determine phase durations based on timingMode ('duration' default vs 'speed' multiplier)
   let introDuration = 2.0;
   let overviewDuration = 1.4;
   let summaryDuration = settings.showSummary ? Math.max(3.5, settings.summaryHoldSeconds) : 0;
@@ -132,7 +238,6 @@ export function buildStoryboardPlan(
   } else if (settings.timingMode === 'duration') {
     const targetSec = Math.max(10, Math.min(180, settings.targetDurationSec));
 
-    // Scale bookend sections cleanly for short targets (e.g. 15s) vs longer targets (30s~120s)
     if (targetSec <= 18) {
       introDuration = 1.4;
       overviewDuration = 0.9;
@@ -147,9 +252,11 @@ export function buildStoryboardPlan(
       summaryDuration = settings.showSummary ? Math.max(4.5, settings.summaryHoldSeconds) : 0;
     }
 
-    const journeyBudget = Math.max(3.5, targetSec - introDuration - overviewDuration - summaryDuration);
+    const journeyBudget = Math.max(
+      3.5,
+      targetSec - introDuration - overviewDuration - summaryDuration
+    );
 
-    // Auto-condense very dense timelines so each animated leg remains readable (>= 0.55s)
     const minReadableLegSec = 0.55;
     const maxComfortableLegs = Math.max(6, Math.floor(journeyBudget / minReadableLegSec));
 
@@ -158,16 +265,12 @@ export function buildStoryboardPlan(
       wasCondensed = chosenSegments.length < allActive.length;
     }
 
-    // Weight longer/flight legs gently higher (+18%) while keeping exact sum == journeyBudget
     const weights = chosenSegments.map((seg) => (seg.transport === 'flight' ? 1.18 : 1.0));
     const weightSum = weights.reduce((acc, w) => acc + w, 0) || 1;
-
-    // Cap per-leg max at 4.5s so a tiny 2-leg timeline doesn't crawl in slow motion
     const rawScale = journeyBudget / weightSum;
     const clampedScale = Math.min(4.5, rawScale);
     legDurations = weights.map((w) => Math.max(0.28, w * clampedScale));
   } else {
-    // Speed multiplier mode (0.5x ~ 10x)
     const mult = Math.max(0.25, Math.min(12, settings.speedMultiplier));
     const baseLegSec = 2.2;
 
@@ -183,7 +286,6 @@ export function buildStoryboardPlan(
     });
   }
 
-  // Compute curved route geometry with opposite curvature for return trips
   const pairUsage = new Map<string, number>();
   const allGeoPoints: GeoPoint[] = [];
 
@@ -214,8 +316,14 @@ export function buildStoryboardPlan(
     padBottom,
     padX,
     2.1,
-    14.2
+    13.8
   );
+
+  // Compute raw fit cameras per segment, then gently damp huge zoom swings for fluid glides
+  const rawLegCameras = segmentGeoLists.map((geoPoints) =>
+    computeFitCamera(geoPoints, width, height, padTop, padBottom, padX, 2.3, 13.8)
+  );
+  const smoothLegCameras = dampCameraZoomSpikes(rawLegCameras, legDurations);
 
   const introStart = 0;
   const introEnd = introDuration;
@@ -225,26 +333,15 @@ export function buildStoryboardPlan(
   let cumulativeDist = 0;
 
   const plannedSegments: PlannedSegment[] = chosenSegments.map((seg, idx) => {
-    const geoPoints = segmentGeoLists[idx];
-    const cam = computeFitCamera(
-      geoPoints,
-      width,
-      height,
-      padTop,
-      padBottom,
-      padX,
-      2.3,
-      14.6
-    );
     const dur = legDurations[idx] ?? 1.5;
     const item: PlannedSegment = {
       index: idx,
       segment: seg,
-      geoPoints,
+      geoPoints: segmentGeoLists[idx],
       startTime: cursor,
       endTime: cursor + dur,
       duration: dur,
-      camera: cam,
+      camera: smoothLegCameras[idx],
       cumulativeDistanceBefore: cumulativeDist,
     };
     cumulativeDist += seg.distanceKm;
@@ -257,6 +354,35 @@ export function buildStoryboardPlan(
   const overviewEnd = overviewStart + overviewDuration;
   const summaryStart = overviewEnd;
   const summaryEnd = summaryStart + summaryDuration;
+  const totalDuration = Math.max(2, summaryEnd);
+
+  // Build C1-continuous camera keyframe spline across the ENTIRE timeline (zero boundary snaps!)
+  const cameraKeyframes: MercatorKeyframe[] = [];
+
+  const introStartCam: CameraState = {
+    lat: overviewCamera.lat,
+    lng: overviewCamera.lng,
+    zoom: Math.max(1.8, overviewCamera.zoom - 0.42),
+  };
+  cameraKeyframes.push(cameraToMercatorKeyframe(0, introStartCam));
+  cameraKeyframes.push(cameraToMercatorKeyframe(introEnd * 0.82, overviewCamera));
+
+  for (const ps of plannedSegments) {
+    // Anchor camera cleanly around the heart of each segment so panning glides continuously across legs
+    const midTime = ps.startTime + ps.duration * 0.52;
+    cameraKeyframes.push(cameraToMercatorKeyframe(midTime, ps.camera));
+  }
+
+  cameraKeyframes.push(cameraToMercatorKeyframe(overviewEnd, overviewCamera));
+  if (summaryEnd > overviewEnd) {
+    cameraKeyframes.push(
+      cameraToMercatorKeyframe(summaryEnd, {
+        lat: overviewCamera.lat,
+        lng: overviewCamera.lng,
+        zoom: Math.max(1.8, overviewCamera.zoom - 0.08),
+      })
+    );
+  }
 
   return {
     width,
@@ -270,85 +396,43 @@ export function buildStoryboardPlan(
     overviewEnd,
     summaryStart,
     summaryEnd,
-    totalDuration: Math.max(2, summaryEnd),
+    totalDuration,
     overviewCamera,
     plannedSegments,
+    cameraKeyframes,
     originalEnabledCount,
     wasCondensed,
     condensedSegmentIds: new Set(chosenSegments.map((s) => s.id)),
   };
 }
 
-function lerpCamera(a: CameraState, b: CameraState, t: number): CameraState {
-  const e = easeInOutCubic(t);
-  return {
-    lat: a.lat + (b.lat - a.lat) * e,
-    lng: a.lng + (b.lng - a.lng) * e,
-    zoom: a.zoom + (b.zoom - a.zoom) * e,
-  };
-}
-
 /**
- * Evaluates the exact smooth camera state at any timestamp in the storyboard.
+ * Evaluates a C1-continuous, zero-jerk camera state at any timestamp.
  */
 export function evaluateCameraAtTime(plan: StoryboardPlan, timeSec: number): CameraState {
-  const { overviewCamera, plannedSegments } = plan;
-  if (plannedSegments.length === 0) return overviewCamera;
+  const kfs = plan.cameraKeyframes;
+  if (kfs.length === 0) return plan.overviewCamera;
+  if (kfs.length === 1) return plan.overviewCamera;
 
-  if (timeSec < plan.introEnd) {
-    const p = clamp01(timeSec / Math.max(0.01, plan.introEnd));
-    return {
-      lat: overviewCamera.lat,
-      lng: overviewCamera.lng,
-      zoom: Math.max(1.8, overviewCamera.zoom - 0.55 + easeInOutCubic(p) * 0.55),
-    };
-  }
+  const times = kfs.map((k) => k.time);
+  const wxs = kfs.map((k) => k.wx);
+  const wys = kfs.map((k) => k.wy);
+  const zooms = kfs.map((k) => k.zoom);
 
-  if (timeSec < plan.journeyEnd) {
-    for (let i = 0; i < plannedSegments.length; i++) {
-      const ps = plannedSegments[i];
-      if (timeSec >= ps.startTime && timeSec <= ps.endTime) {
-        const localT = clamp01((timeSec - ps.startTime) / Math.max(0.01, ps.duration));
-        const prevCam = i === 0 ? overviewCamera : plannedSegments[i - 1].camera;
+  const wx = evalMonotoneCubic(times, wxs, timeSec);
+  const wy = evalMonotoneCubic(times, wys, timeSec);
+  const zoom = evalMonotoneCubic(times, zooms, timeSec);
 
-        // When legs are fast (e.g. 4x speed or condensed), keep camera glide quick and steady
-        const glideRatio = ps.duration < 0.7 ? 0.3 : 0.36;
-        if (localT < glideRatio) {
-          return lerpCamera(prevCam, ps.camera, localT / glideRatio);
-        }
-        return {
-          lat: ps.camera.lat,
-          lng: ps.camera.lng,
-          zoom: ps.camera.zoom + (localT - glideRatio) * 0.06,
-        };
-      }
-    }
-  }
-
-  if (timeSec < plan.overviewEnd) {
-    const lastCam = plannedSegments[plannedSegments.length - 1].camera;
-    const p = clamp01(
-      (timeSec - plan.overviewStart) / Math.max(0.01, plan.overviewEnd - plan.overviewStart)
-    );
-    return lerpCamera(lastCam, overviewCamera, p);
-  }
-
-  const sp = clamp01(
-    (timeSec - plan.summaryStart) / Math.max(0.01, plan.summaryEnd - plan.summaryStart)
-  );
-  return {
-    lat: overviewCamera.lat,
-    lng: overviewCamera.lng,
-    zoom: overviewCamera.zoom - 0.08 * sp,
-  };
+  const { lat, lng } = world0ToLatLng(wx, wy);
+  return { lat, lng, zoom };
 }
 
 /**
- * Samples representative camera frames across the entire storyboard for tile preloading.
+ * Samples dense camera states across the entire storyboard so every zoom level tile is preloaded.
  */
 export function sampleStoryboardCameras(plan: StoryboardPlan): CameraState[] {
   const cams: CameraState[] = [plan.overviewCamera];
-  const step = Math.max(0.25, Math.min(0.5, plan.totalDuration / 80));
+  const step = Math.max(0.12, Math.min(0.22, plan.totalDuration / 140));
   for (let t = 0; t <= plan.totalDuration; t += step) {
     cams.push(evaluateCameraAtTime(plan, t));
   }
