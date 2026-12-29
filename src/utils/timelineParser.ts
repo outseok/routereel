@@ -251,11 +251,19 @@ function parseGoogleSemanticSegments(
     }
 
     if (Array.isArray(seg.timelinePath)) {
+      const baseStartMs = startIso ? new Date(startIso).getTime() : NaN;
       for (const tp of seg.timelinePath) {
         if (!tp || typeof tp !== 'object') continue;
         const ptObj = tp as Record<string, unknown>;
         const pt = parseLatLngValue(ptObj.point ?? ptObj);
-        const tIso = normalizeDateString(ptObj.time ?? seg.startTime);
+        let tIso = normalizeDateString(ptObj.time);
+        if (!tIso && ptObj.durationMinutesOffsetFromStartTime !== undefined && !Number.isNaN(baseStartMs)) {
+          const offsetMin = Number(ptObj.durationMinutesOffsetFromStartTime);
+          if (Number.isFinite(offsetMin)) {
+            tIso = new Date(baseStartMs + offsetMin * 60000).toISOString();
+          }
+        }
+        if (!tIso) tIso = startIso;
         if (pt && tIso) {
           rawPathTimed.push({ timeMs: new Date(tIso).getTime(), pt });
         }
@@ -302,8 +310,9 @@ function parseGoogleSemanticSegments(
     const startMs = new Date(startIso).getTime();
     const endMs = endIso ? new Date(endIso).getTime() : startMs;
     const directDist = haversineKm(startPt, endPt);
-    const distMeters = typeof act.distanceMeters === 'number' ? act.distanceMeters : undefined;
-    const distanceKm = distMeters && distMeters > 0 ? Math.max(distMeters / 1000, directDist) : directDist;
+    const distMetersRaw = Number(act.distanceMeters);
+    const distMeters = Number.isFinite(distMetersRaw) && distMetersRaw > 0 ? distMetersRaw : undefined;
+    const distanceKm = distMeters ? Math.max(distMeters / 1000, directDist) : directDist;
 
     if (distanceKm < 0.05) continue;
 
@@ -646,10 +655,21 @@ function parseSingleJsonObject(
   defaultYear?: number;
   segments: TimelineSegment[];
 } {
-  // Top-level array -> treat as custom stops or custom segments
+  // Top-level array -> detect iOS Google location-history.json OR custom segments/stops
   if (Array.isArray(data)) {
-    const first = data[0] as Record<string, unknown> | undefined;
-    if (first && typeof first === 'object' && ('from' in first || 'startLocation' in first || '출발' in first)) {
+    const sampleItems = data.slice(0, 12).filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    const looksLikeIosGoogle = sampleItems.some(
+      (item) => 'visit' in item || 'activity' in item || 'timelinePath' in item
+    );
+    if (looksLikeIosGoogle) {
+      return {
+        sourceFormat: 'google-semantic',
+        segments: parseGoogleSemanticSegments(data, warnings),
+      };
+    }
+
+    const first = sampleItems[0];
+    if (first && ('from' in first || 'startLocation' in first || '출발' in first)) {
       return parseSingleJsonObject({ segments: data }, warnings);
     }
     return parseSingleJsonObject({ stops: data }, warnings);

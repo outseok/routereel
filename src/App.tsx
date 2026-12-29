@@ -3,12 +3,12 @@ import {
   AlertTriangle,
   Calendar,
   Check,
-  Code2,
   Compass,
   Download,
   ExternalLink,
   FileJson,
   Film,
+  FolderOpen,
   Globe,
   KeyRound,
   Layers,
@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { JsonEditorModal } from './components/JsonEditorModal';
+import { TimelineGuideTabs } from './components/TimelineGuideTabs';
 import { TimelineInspector } from './components/TimelineInspector';
 import { VideoPreviewStage } from './components/VideoPreviewStage';
 import { SAMPLE_PRESETS } from './data/sampleTimelines';
@@ -451,11 +452,11 @@ export function App() {
             type="button"
             className="btn-secondary"
             onClick={() => setIsJsonModalOpen(true)}
-            title="JSON 편집 및 가이드"
+            title="JSON 파일 열기 및 기기별 이용 방법"
           >
-            <Code2 size={16} />
-            <span className="btn-label-desktop">JSON 편집 · 가이드</span>
-            <span className="btn-label-mobile">JSON</span>
+            <FolderOpen size={16} />
+            <span className="btn-label-desktop">파일 열기 · 방법</span>
+            <span className="btn-label-mobile">파일 · 방법</span>
           </button>
           <button
             type="button"
@@ -556,9 +557,12 @@ export function App() {
                   e.target.value = '';
                 }}
               />
-              <Upload size={22} className="drop-icon" />
-              <strong>JSON 파일 선택 또는 드래그</strong>
-              <span>구글 타임라인 · 커스텀 JSON (개인 데이터는 기기 안에서만 처리)</span>
+              <span className="dropzone-primary-cta">
+                <FolderOpen size={16} /> 내 기기에서 JSON 파일 열기
+              </span>
+              <span className="dropzone-sub">
+                iPhone · Android 타임라인, Google Takeout, 커스텀 JSON 지원 (드래그 가능 · 기기 내 처리)
+              </span>
               {loadedFileNames.length > 0 && (
                 <div className="loaded-file-pill">
                   {loadedFileNames.length === 1
@@ -568,14 +572,7 @@ export function App() {
               )}
             </div>
 
-            <details className="mobile-export-guide">
-              <summary>📱 폰에서 구글 타임라인 JSON 뽑는 법</summary>
-              <ol>
-                <li>구글 지도 앱 열기 → 오른쪽 위 프로필 → <strong>내 타임라인</strong></li>
-                <li>오른쪽 위 <code>⋯</code> → <strong>위치 및 개인정보 보호 설정</strong></li>
-                <li><strong>타임라인 데이터 내보내기</strong>로 저장한 JSON 파일 선택</li>
-              </ol>
-            </details>
+            <TimelineGuideTabs compact />
 
             {uploadError && (
               <div className="alert-box error">
@@ -976,11 +973,13 @@ export function App() {
         </div>
       )}
 
-      {/* JSON Editor & Schema Guide Modal */}
+      {/* JSON File Opener, Platform Guide & Optional Code Editor Modal */}
       <JsonEditorModal
         isOpen={isJsonModalOpen}
         initialText={rawJsonText}
+        loadedFileNames={loadedFileNames}
         onClose={() => setIsJsonModalOpen(false)}
+        onFilesSelected={handleFilesSelected}
         onApplyJson={(rawText, fileName) => {
           loadPayloads([{ fileName, data: JSON.parse(rawText) }], null, rawText);
         }}
