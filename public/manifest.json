@@ -1,0 +1,17 @@
+{
+  "name": "RouteReel — 타임라인 경로 영상 제작기",
+  "short_name": "RouteReel",
+  "description": "JSON 타임라인으로 연도별 이동 경로, 원형 이동수단 배지, 엔딩 요약 영상을 만드는 웹 앱",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
